@@ -20,21 +20,36 @@ export default function App() {
   const lastTimeRef = useRef<number>(0);
   const sampleIntervalsRef = useRef<number[]>([]);
 
-  const handleMotion = useCallback((event: DeviceMotionEvent) => {
-    const acc = event.acceleration;
-    if (!acc) return;
+  const [sensorStatus, setSensorStatus] = useState<'idle' | 'waiting' | 'active' | 'error'>('idle');
+  const [debugInfo, setDebugInfo] = useState<string>('');
 
-    // We use the magnitude of the 3D acceleration vector
-    // or just the Z-axis if the phone is lying flat.
-    // Let's use the Z-axis as it's most relevant for a phone on a woofer.
+  const handleMotion = useCallback((event: DeviceMotionEvent) => {
+    // Fallback to accelerationIncludingGravity if linear acceleration is not available
+    const acc = event.acceleration || event.accelerationIncludingGravity;
+    
+    if (!acc) {
+      if (sensorStatus !== 'error') {
+        setSensorStatus('error');
+        setError("Device sensors reported null data. Your browser or device might not support motion sensors.");
+      }
+      return;
+    }
+
+    if (sensorStatus !== 'active') {
+      setSensorStatus('active');
+    }
+
+    // Use Z-axis for vertical vibration (phone lying on woofer)
     const value = acc.z || 0;
     
     const now = performance.now();
     if (lastTimeRef.current > 0) {
-      sampleIntervalsRef.current.push(now - lastTimeRef.current);
+      const delta = now - lastTimeRef.current;
+      sampleIntervalsRef.current.push(delta);
       if (sampleIntervalsRef.current.length > 50) {
         const avgInterval = sampleIntervalsRef.current.reduce((a, b) => a + b, 0) / sampleIntervalsRef.current.length;
-        setSamplingRate(1000 / avgInterval);
+        const rate = 1000 / avgInterval;
+        setSamplingRate(rate);
         sampleIntervalsRef.current = [];
       }
     }
@@ -45,8 +60,8 @@ export default function App() {
       bufferRef.current.shift();
     }
 
-    // Update UI data periodically, not on every event to save performance
-    if (bufferRef.current.length === BUFFER_SIZE && bufferRef.current.length % 10 === 0) {
+    // Update UI data periodically
+    if (bufferRef.current.length === BUFFER_SIZE && bufferRef.current.length % 5 === 0) {
       const currentBuffer = [...bufferRef.current];
       setAccelerationData(currentBuffer);
       
@@ -65,40 +80,58 @@ export default function App() {
         }
       }
 
-      if (maxMag > 0.05) { // Threshold to avoid noise
-        const freq = (maxIdx * (1000 / (lastTimeRef.current - (lastTimeRef.current - (1000/60) * BUFFER_SIZE)))) / BUFFER_SIZE;
-        // More accurate freq calculation using current sampling rate
+      if (maxMag > 0.02) { // Lowered threshold slightly
         const actualFreq = (maxIdx * (samplingRate || 60)) / BUFFER_SIZE;
         setPeakFrequency(actualFreq);
       } else {
         setPeakFrequency(0);
       }
     }
-  }, [samplingRate]);
+  }, [samplingRate, sensorStatus]);
 
   const startMonitoring = async () => {
     setError(null);
+    setSensorStatus('waiting');
+    setDebugInfo('Requesting sensor access...');
     
+    if (!window.DeviceMotionEvent) {
+      setError("DeviceMotionEvent is not supported by your browser.");
+      setSensorStatus('error');
+      return;
+    }
+
     // Request permission for iOS 13+
     if (typeof (DeviceMotionEvent as any).requestPermission === 'function') {
       try {
         const response = await (DeviceMotionEvent as any).requestPermission();
         if (response === 'granted') {
           setPermissionState('granted');
-          window.addEventListener('devicemotion', handleMotion);
+          window.addEventListener('devicemotion', handleMotion, true);
           setIsMonitoring(true);
+          setDebugInfo('Permission granted. Listening...');
         } else {
           setPermissionState('denied');
+          setSensorStatus('error');
           setError("Permission to access motion sensors was denied.");
         }
       } catch (err) {
-        setError("Could not request motion permissions.");
+        setSensorStatus('error');
+        setError("Could not request motion permissions: " + (err instanceof Error ? err.message : String(err)));
       }
     } else {
       // Non-iOS or older iOS
       setPermissionState('granted');
-      window.addEventListener('devicemotion', handleMotion);
+      window.addEventListener('devicemotion', handleMotion, true);
       setIsMonitoring(true);
+      setDebugInfo('Listening for motion events...');
+      
+      // Check if events are actually firing after a short delay
+      setTimeout(() => {
+        if (bufferRef.current.length === 0 && isMonitoring) {
+          setSensorStatus('error');
+          setError("Sensors are supported but no data is being received. Ensure you are using HTTPS and have enabled sensor access in your browser settings.");
+        }
+      }, 2000);
     }
   };
 
@@ -137,6 +170,17 @@ export default function App() {
       </header>
 
       <main className="px-6 max-w-2xl mx-auto space-y-6 pb-24">
+        {/* Status Bar */}
+        <div className="flex items-center gap-3 px-4 py-2 bg-white/50 rounded-full border border-black/5 text-[10px] font-bold uppercase tracking-widest text-black/40">
+          <div className={`w-2 h-2 rounded-full ${
+            sensorStatus === 'active' ? 'bg-emerald-500' : 
+            sensorStatus === 'waiting' ? 'bg-amber-500 animate-pulse' : 
+            sensorStatus === 'error' ? 'bg-red-500' : 'bg-black/20'
+          }`} />
+          <span>Status: {sensorStatus}</span>
+          <span className="ml-auto opacity-60">{debugInfo}</span>
+        </div>
+
         {/* Main Display */}
         <section className="bg-white rounded-3xl p-8 shadow-sm border border-black/5 relative overflow-hidden">
           <div className="relative z-10">
