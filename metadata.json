@@ -1,0 +1,5 @@
+{
+  "name": "Woofer Frequency Detector",
+  "description": "Detects low-frequency vibrations using the phone's accelerometer to measure woofer cone movement.",
+  "requestFramePermissions": []
+}
